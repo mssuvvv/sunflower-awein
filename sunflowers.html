@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sunflower Day – Random Flower Growth</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: radial-gradient(circle at 50% 20%, #fffdf6, #f7efe0 60%, #efe2c9);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      overflow: hidden;
+    }
+    #c { display:block; width:100vw; height:100vh; }
+    .hud {
+      position: absolute; inset: 0 auto auto 0; padding: 10px 14px;
+      background: rgba(255,255,255,.6); backdrop-filter: blur(6px);
+      border-bottom-right-radius: 12px; font-size: 14px; user-select:none;
+    }
+    .hud b { font-weight: 700; }
+    .hint {
+      position: absolute; right: 10px; bottom: 10px; font-size: 12px;
+      background: rgba(0,0,0,.45); color: #fff; padding: 6px 10px; border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="hud">🌻 <b>Sunflower Day</b> — random growth each run · click/tap to grow a new one</div>
+  <div class="hint">Tip: press <b>R</b> to re-grow</div>
+
+  <script>
+  (() => {
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+
+    const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    function resize() {
+      canvas.width = Math.floor(innerWidth * DPR);
+      canvas.height = Math.floor(innerHeight * DPR);
+      canvas.style.width = "100vw";
+      canvas.style.height = "100vh";
+      ctx.setTransform(DPR,0,0,DPR,0,0); // draw in CSS pixels
+    }
+    addEventListener('resize', resize, { passive: true });
+    resize();
+
+    // Easing
+    const ease = t => 1 - Math.pow(1 - t, 3);        // easeOutCubic
+    const easeIn = t => t*t*t;                        // easeInCubic
+    const easeInOut = t => t<.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2,3)/2;
+
+    // Random helpers
+    const R = {
+      rng: (seed = Math.random() * 1e9 >>> 0) => {
+        // Mulberry32
+        return function() {
+          seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+          let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+          t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+          return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        }
+      },
+      range: (rnd, a, b) => a + (b - a) * rnd(),
+      int: (rnd, a, b) => Math.floor(R.range(rnd, a, b + 1)),
+      pick: (rnd, arr) => arr[Math.floor(rnd() * arr.length)]
+    };
+
+    // Colors (sunflower palette)
+    const PALETTE = {
+      stem: ['#3b7f3f','#2e6f38','#4a8b49'],
+      leaf: ['#4a8b49','#3f7f44','#2f6f3c'],
+      petal: ['#f6c32f','#f1b41e','#f8d44c','#f3aa1c'],
+      centerDark: ['#5b3a10','#4c2f0c','#6a4517'],
+      centerLight: ['#8a5a22','#7a4e1f','#9a6a2b']
+    };
+
+    let reroll = () => {};
+    function newSunflower(seed) {
+      const rnd = R.rng(seed ?? (Date.now() ^ (Math.random()*1e9>>>0)));
+
+      // Randomized parameters
+      const stemH = R.range(rnd, innerHeight*0.42, innerHeight*0.62);
+      const stemW = R.range(rnd, 6, 10);
+      const curve = R.range(rnd, -0.25, 0.25); // stem lean
+      const leaves = R.int(rnd, 2, 6);
+      const leafLen = R.range(rnd, 70, 120);
+      const leafW = R.range(rnd, 28, 44);
+      const headR = R.range(rnd, 70, 120);
+      const petals = R.int(rnd, 24, 44);
+      const petalLen = R.range(rnd, headR*0.65, headR*0.9);
+      const petalW = R.range(rnd, 10, 16);
+      const seeds = R.int(rnd, 350, 900);
+      const cSeed = R.range(rnd, 2.6, 3.6); // density for phyllotaxis
+      const angle = Math.PI * (3 - Math.sqrt(5)); // golden angle (≈ 2.39996 rad)
+      const groundY = innerHeight - 30;
+      const baseX = innerWidth * R.range(rnd, 0.42, 0.58);
+      const stemColor = R.pick(rnd, PALETTE.stem);
+      const leafColor = R.pick(rnd, PALETTE.leaf);
+      const petalColor = R.pick(rnd, PALETTE.petal);
+      const centerDark = R.pick(rnd, PALETTE.centerDark);
+      const centerLight = R.pick(rnd, PALETTE.centerLight);
+
+      // Timeline (seconds)
+      const T = {
+        stem: R.range(rnd, 1.2, 1.8),
+        leaves: R.range(rnd, 0.9, 1.4),
+        head: R.range(rnd, 0.7, 1.0),
+        petals: R.range(rnd, 1.0, 1.4),
+        seeds: R.range(rnd, 1.1, 1.6)
+      };
+      const tOffsets = {
+        stem: 0,
+        leaves: 0.38,
+        head: 0.70,
+        petals: 0.95,
+        seeds: 1.10
+      };
+      const totalDur = (T.stem + T.leaves + T.head + T.petals + T.seeds) * 0.9 + 1.2;
+
+      const state = { t0: performance.now()/1000 };
+
+      function drawStem(t) {
+        const p = easeInOut(Math.min(1, t / T.stem));
+        const yTop = groundY - stemH * p;
+        ctx.lineWidth = stemW;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = stemColor;
+
+        // Curved stem (quadratic)
+        const cx = baseX + curve * 120; // control point for curvature
+        ctx.beginPath();
+        ctx.moveTo(baseX, groundY);
+        ctx.quadraticCurveTo(cx, groundY - stemH*0.5*p, baseX + curve*80, yTop);
+        ctx.stroke();
+
+        return { x: baseX + curve*80, y: yTop };
+      }
+
+      function drawLeaf(x, y, ang, scale) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(ang);
+        ctx.fillStyle = leafColor;
+        ctx.beginPath();
+        // simple bezier leaf
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(leafLen*0.2*scale, -leafW*scale,
+                          leafLen*0.8*scale, -leafW*0.6*scale,
+                          leafLen*scale, 0);
+        ctx.bezierCurveTo(leafLen*0.8*scale, leafW*0.6*scale,
+                          leafLen*0.2*scale, leafW*scale,
+                          0, 0);
+        ctx.closePath();
+        ctx.fill();
+
+        // midrib
+        ctx.strokeStyle = "rgba(255,255,255,0.25)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0,0);
+        ctx.lineTo(leafLen*scale,0);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawHead(center, t) {
+        // Head radius growth
+        const p = ease(Math.min(1, t / T.head));
+        const r = headR * p;
+
+        // disc (center)
+        const grd = ctx.createRadialGradient(center.x - r*0.15, center.y - r*0.15, r*0.1, center.x, center.y, r*0.95);
+        grd.addColorStop(0, centerLight);
+        grd.addColorStop(1, centerDark);
+        ctx.fillStyle = grd;
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, r*0.55, 0, Math.PI*2);
+        ctx.fill();
+
+        return r;
+      }
+
+      function drawPetals(center, headRNow, t) {
+        const p = ease(Math.min(1, t / T.petals));
+        const count = Math.floor(p * petals);
+        ctx.fillStyle = petalColor;
+        for (let i = 0; i < count; i++) {
+          const a = (i / petals) * Math.PI * 2;
+          const len = petalLen * (0.85 + 0.15*Math.sin(i*0.8));
+          const w = petalW * (0.8 + 0.2*Math.cos(i*1.1));
+          const tipX = center.x + Math.cos(a) * (headRNow*0.5 + len);
+          const tipY = center.y + Math.sin(a) * (headRNow*0.5 + len);
+          // Draw a petal as two bezier curves
+          ctx.beginPath();
+          const baseX = center.x + Math.cos(a) * (headRNow*0.55);
+          const baseY = center.y + Math.sin(a) * (headRNow*0.55);
+          const leftA = a - Math.PI/2, rightA = a + Math.PI/2;
+          const c1x = baseX + Math.cos(leftA) * w;
+          const c1y = baseY + Math.sin(leftA) * w;
+          const c2x = baseX + Math.cos(rightA) * w;
+          const c2y = baseY + Math.sin(rightA) * w;
+          ctx.moveTo(baseX, baseY);
+          ctx.quadraticCurveTo(c1x, c1y, tipX, tipY);
+          ctx.quadraticCurveTo(c2x, c2y, baseX, baseY);
+          ctx.fill();
+        }
+      }
+
+      function drawSeeds(center, headRNow, t) {
+        const p = ease(Math.min(1, t / T.seeds));
+        const count = Math.floor(seeds * p);
+        ctx.fillStyle = "rgba(0,0,0,0.45)";
+        for (let n = 0; n < count; n++) {
+          const r = cSeed * Math.sqrt(n);
+          const theta = n * angle;
+          const x = center.x + (r) * Math.cos(theta);
+          const y = center.y + (r) * Math.sin(theta);
+          // only draw inside disc
+          if (Math.hypot(x - center.x, y - center.y) <= headRNow*0.52) {
+            ctx.beginPath();
+            ctx.arc(x, y, 1.2 + (n%3===0?0.6:0), 0, Math.PI*2);
+            ctx.fill();
+          }
+        }
+      }
+
+      function drawGround() {
+        // subtle ground & shadow
+        ctx.fillStyle = "rgba(0,0,0,0.06)";
+        ctx.beginPath();
+        ctx.ellipse(baseX, groundY+6, 140, 18, 0, 0, Math.PI*2);
+        ctx.fill();
+
+        const grad = ctx.createLinearGradient(0, groundY, 0, innerHeight);
+        grad.addColorStop(0, "rgba(70,120,60,0.25)");
+        grad.addColorStop(1, "rgba(60,100,50,0.35)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, groundY, innerWidth, innerHeight-groundY);
+      }
+
+      function drawLeavesAlongStem(stemTop, tStem, tLeaves) {
+        const pStem = Math.min(1, tStem / T.stem);
+        const pLeaves = ease(Math.min(1, tLeaves / T.leaves));
+
+        for (let i = 0; i < leaves; i++) {
+          const k = (i + 1) / (leaves + 1);
+          // position along current grown stem
+          const y = groundY - stemH * pStem * k;
+          const x = baseX + curve * 80 * k;
+          const ang = (i % 2 === 0 ? -1 : 1) * (0.8 + 0.4*Math.sin(i + k*4));
+          const scale = pLeaves * (0.6 + 0.5 * (0.5 + 0.5*Math.sin(i*1.7)));
+          if (scale > 0.02) drawLeaf(x, y, ang, scale);
+        }
+      }
+
+      function frame() {
+        const now = performance.now()/1000;
+        const t = now - state.t0;
+
+        ctx.clearRect(0,0,innerWidth,innerHeight);
+        drawGround();
+
+        // segment times relative to offsets
+        const tStem = Math.max(0, t - tOffsets.stem);
+        const top = drawStem(tStem);
+
+        const tLeaves = Math.max(0, t - tOffsets.leaves);
+        drawLeavesAlongStem(top, tStem, tLeaves);
+
+        const tHead = Math.max(0, t - tOffsets.head);
+        const headRNow = drawHead({ x: top.x, y: top.y }, tHead);
+
+        const tPetals = Math.max(0, t - tOffsets.petals);
+        drawPetals({ x: top.x, y: top.y }, headRNow, tPetals);
+
+        const tSeeds = Math.max(0, t - tOffsets.seeds);
+        drawSeeds({ x: top.x, y: top.y }, headRNow, tSeeds);
+
+        if (t < totalDur) requestAnimationFrame(frame);
+      }
+
+      state.t0 = performance.now()/1000;
+      requestAnimationFrame(frame);
+    }
+
+    reroll = () => newSunflower();
+
+    // First sunflower (seed from today's date for a “daily” vibe)
+    const todaySeed = parseInt(new Date().toISOString().slice(0,10).replace(/-/g,''), 10);
+    newSunflower(todaySeed);
+
+    // Interactions
+    addEventListener('click', () => reroll(), { passive: true });
+    addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'r') reroll(); });
+  })();
+  </script>
+</body>
+</html>
